@@ -1,0 +1,9 @@
+version: 1
+fail_on: error
+strict: true
+include_untracked: true
+
+ignore_paths:
+  - "vendor/**"
+  - "dist/**"
+  - "**/testdata/**"

@@ -1,0 +1,25 @@
+name: Rule Request
+description: Propose a new diff-scoped quality gate rule or language analyzer.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Target Language or Config Format
+      placeholder: "e.g. Go, TypeScript, Python, Rust, GitHub Actions"
+    validations:
+      required: true
+  - type: textarea
+    id: antipattern
+    attributes:
+      label: Anti-pattern to Catch
+      description: Show a concrete diff example of the CI-gaming or silent-failure pattern.
+    validations:
+      required: true
+  - type: textarea
+    id: safe
+    attributes:
+      label: Legitimate Patterns That Must NOT Trigger
+      description: Provide counter-examples to keep false positives near zero.
+    validations:
+      required: true

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Verify Tests Before Release
+        run: go test -race ./...
+
+      - name: Cross-Compile Binaries
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/Pluto-lxf/diffshield/internal/cli.Version=${TAG} -X github.com/Pluto-lxf/diffshield/internal/cli.Commit=${COMMIT:0:7} -X github.com/Pluto-lxf/diffshield/internal/cli.Date=${DATE}"
+
+          for TARGET in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS="${TARGET%/*}"
+            GOARCH="${TARGET#*/}"
+            STAGE="$(mktemp -d)"
+            BIN="diffshield"
+            if [ "${GOOS}" = "windows" ]; then
+              BIN="diffshield.exe"
+            fi
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN}" ./cmd/diffshield
+            cp LICENSE README.md "${STAGE}/"
+
+            if [ "${GOOS}" = "windows" ]; then
+              (cd "${STAGE}" && zip -q "${GITHUB_WORKSPACE}/dist/diffshield_${GOOS}_${GOARCH}.zip" "${BIN}" LICENSE README.md)
+            else
+              tar -czf "dist/diffshield_${GOOS}_${GOARCH}.tar.gz" -C "${STAGE}" "${BIN}" LICENSE README.md
+            fi
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum diffshield_* > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG}" dist/* \
+            --title "diffshield ${TAG}" \
+            --generate-notes

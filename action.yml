@@ -1,0 +1,143 @@
+name: "diffshield"
+description: "Git diff quality gate that blocks linter suppressions, weakened tests, silent error swallows, and relaxed CI gates."
+author: "Pluto-lxf"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  version:
+    description: "diffshield release tag to install (e.g. v0.1.0) or 'source' to build from action checkout."
+    required: false
+    default: "v0.1.0"
+  base:
+    description: "Base git ref for diff comparison (defaults to PR base ref or HEAD~1)."
+    required: false
+    default: ""
+  range:
+    description: "Explicit git diff range (overrides base when set)."
+    required: false
+    default: ""
+  format:
+    description: "Output format: github, text, json, or sarif."
+    required: false
+    default: "github"
+  fail_on:
+    description: "Fail threshold override: error or warning."
+    required: false
+    default: ""
+  strict:
+    description: "Set to 'true' to disallow inline diffshield:ignore waivers."
+    required: false
+    default: "false"
+  config:
+    description: "Path to .diffshield.yml config file."
+    required: false
+    default: ""
+  sarif_file:
+    description: "Optional file path to also write a SARIF v2.1.0 report."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install diffshield
+      shell: bash
+      env:
+        DS_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/diffshield-bin"
+        mkdir -p "${BIN_DIR}"
+
+        if [ "${DS_VERSION}" = "source" ]; then
+          (cd "${GITHUB_ACTION_PATH}" && go build -o "${BIN_DIR}/diffshield" ./cmd/diffshield)
+        else
+          OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          ARCH="$(uname -m)"
+          case "${ARCH}" in
+            x86_64|amd64) ARCH="amd64" ;;
+            aarch64|arm64) ARCH="arm64" ;;
+            *) echo "Unsupported architecture: ${ARCH}" >&2; exit 2 ;;
+          esac
+          ARCHIVE="diffshield_${OS}_${ARCH}.tar.gz"
+          URL="https://github.com/Pluto-lxf/diffshield/releases/download/${DS_VERSION}/${ARCHIVE}"
+          CHECKSUMS_URL="https://github.com/Pluto-lxf/diffshield/releases/download/${DS_VERSION}/checksums.txt"
+
+          curl -fsSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          curl -fsSL "${CHECKSUMS_URL}" -o "${RUNNER_TEMP}/checksums.txt"
+          EXPECTED="$(grep " ${ARCHIVE}\$" "${RUNNER_TEMP}/checksums.txt" | awk '{print $1}')"
+          if [ -z "${EXPECTED}" ]; then
+            echo "Checksum entry missing for ${ARCHIVE}" >&2
+            exit 2
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum "${RUNNER_TEMP}/${ARCHIVE}" | awk '{print $1}')"
+          else
+            ACTUAL="$(shasum -a 256 "${RUNNER_TEMP}/${ARCHIVE}" | awk '{print $1}')"
+          fi
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "SHA256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+            exit 2
+          fi
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${BIN_DIR}"
+          chmod +x "${BIN_DIR}/diffshield"
+        fi
+
+        echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+
+    - name: Run diffshield
+      shell: bash
+      env:
+        DS_BASE: ${{ inputs.base }}
+        DS_RANGE: ${{ inputs.range }}
+        DS_FORMAT: ${{ inputs.format }}
+        DS_FAIL_ON: ${{ inputs.fail_on }}
+        DS_STRICT: ${{ inputs.strict }}
+        DS_CONFIG: ${{ inputs.config }}
+        DS_SARIF_FILE: ${{ inputs.sarif_file }}
+        GH_BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        ARGS=(check --format "${DS_FORMAT}")
+
+        if [ -n "${DS_RANGE}" ]; then
+          ARGS+=(--range "${DS_RANGE}")
+        elif [ -n "${DS_BASE}" ]; then
+          ARGS+=(--base "${DS_BASE}")
+        elif [ -n "${GH_BASE_REF}" ]; then
+          git fetch --no-tags --depth=1 origin "${GH_BASE_REF}" || true
+          ARGS+=(--base "origin/${GH_BASE_REF}")
+        elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+          ARGS+=(--range "HEAD~1..HEAD")
+        fi
+
+        if [ -n "${DS_FAIL_ON}" ]; then
+          ARGS+=(--fail-on "${DS_FAIL_ON}")
+        fi
+        if [ "${DS_STRICT}" = "true" ]; then
+          ARGS+=(--strict)
+        fi
+        if [ -n "${DS_CONFIG}" ]; then
+          ARGS+=(--config "${DS_CONFIG}")
+        fi
+
+        if [ -n "${DS_SARIF_FILE}" ]; then
+          SARIF_ARGS=("${ARGS[@]}")
+          for i in "${!SARIF_ARGS[@]}"; do
+            if [ "${SARIF_ARGS[$i]}" = "--format" ]; then
+              SARIF_ARGS[$((i+1))]="sarif"
+            fi
+          done
+          set +e
+          diffshield "${SARIF_ARGS[@]}" > "${DS_SARIF_FILE}"
+          SARIF_EXIT=$?
+          set -e
+          if [ "${SARIF_EXIT}" -eq 2 ]; then
+            exit 2
+          fi
+        fi
+
+        diffshield "${ARGS[@]}"

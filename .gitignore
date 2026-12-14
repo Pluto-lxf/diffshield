@@ -1,0 +1,14 @@
+# Compiled binaries
+/diffshield
+/diffshield.exe
+/dist/
+
+# Test and coverage artifacts
+coverage.out
+*.test
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
